@@ -1,0 +1,19 @@
+{
+  "host": "192.168.1.100",
+  "user": "root",
+  "password": "123456",
+  "game_path": "/home/jxser",
+  "paysys_path": "F:\\Jx1_2026_LOC\\serversetup\\paysyswin\\Sword3PaySys.exe",
+  "relayserver_path": "F:\\Jx1_2026_LOC\\serversetup\\paysyswin\\S3RelayServer.exe",
+  "mysql_host": "192.168.1.100",
+  "mssql_host": "192.168.1.100",
+  "mysql_port": 3306,
+  "mssql_port": 1433,
+  "mssql_database": "account_tong",
+  "mssql_user": "sa",
+  "mssql_password": "SAJx123456",
+  "paysys_account_port": 5002,
+  "relayserver_port": 7777,
+  "minutes": 180,
+  "tail_lines": 120
+}

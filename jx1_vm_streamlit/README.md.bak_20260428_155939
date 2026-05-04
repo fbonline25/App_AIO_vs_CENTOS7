@@ -1,0 +1,58 @@
+﻿# JX1 VM Streamlit UI
+
+Streamlit UI for controlling and debugging the JX1 VM at `192.168.1.100`.
+
+This version follows the attached `AutoServerJX1` formula, with DB/account preflight added to avoid launching services when account DB is unavailable.
+
+## Formula
+
+- `DB Check`: verify MySQL game DB and MSSQL account/card DB TCP ports.
+- `AutoStart-Server`: check DB ports, start local PaySys, wait account port `5002`, start local RelayServer, wait relay port `7777`, clean CentOS runtime logs, then start `goddess_y`, `bishop_y`, `s3relay_y`, `jx_linux_y` in order.
+- `AutoOff-Server`: stop `s3relay_y`, `jx_linux_y`, `bishop_y`, `goddess_y`, then kill local RelayServer and PaySys. The Streamlit tool intentionally does not `poweroff` CentOS by default.
+- `Reload-Server`: stop `s3relay_y` and `jx_linux_y`, then start `s3relay_y` and `jx_linux_y` in order.
+
+## Run
+
+Open:
+
+```bat
+F:\Jx1_2026_LOC\apps\jx1_vm_streamlit\run_app.bat
+```
+
+Default connection:
+
+- Host: `192.168.1.100`
+- User: `root`
+- GamePath: `/home/jxser`
+- PaySys exe: `F:\Jx1_2026_LOC\serversetup\paysyswin\Sword3PaySys.exe`
+- RelayServer exe: `F:\Jx1_2026_LOC\serversetup\paysyswin\S3RelayServer.exe`
+- MySQL game DB: `192.168.1.100:3306`
+- MSSQL account/card DB: `192.168.1.100:1433`\n- MSSQL database: `account_tong`\n- MSSQL user: `sa`\n- MSSQL password: `1234560123`
+- PaySys account port: `5002`
+- RelayServer port: `7777`
+
+The app does not store the password. Enter it in the sidebar or set:
+
+```powershell
+$env:JX1_VM_PASSWORD="your-password"
+```
+
+## Main Buttons
+
+- `Status`: check CentOS process status and key runtime files.
+- `Check Logs`: count recent SimCity/trap/Lua errors.
+- `Tail Logs`: show recent Lua/start logs.
+- `DB Check`: verify MySQL and MSSQL account/card DB ports before startup. If `sqlcmd` is installed, it also checks MSSQL login/database using the configured database/user/password.
+- `AutoStart`: run the full sequential startup formula with live output.
+- `Reload`: run the reload formula with live output.
+- `AutoOff`: run the shutdown formula without powering off CentOS.
+- `Stop GameServer`: stop only `jx_linux_y`.
+
+## Notes
+
+- Uses Windows OpenSSH (`ssh.exe`, `scp.exe`) and `SSH_ASKPASS` for password auth.
+- The CentOS 7 VM no longer has `/root/quanlyserver/2.3.1/jx.sh`; use `Reload` instead of old quanlyserver reload.
+- PaySys needs MSSQL account/card DB. If MSSQL `1433` is closed, AutoStart stops before launching PaySys to avoid the `Connect DB Error` popup.
+- Local action/error logs are written under `./logs`.
+
+

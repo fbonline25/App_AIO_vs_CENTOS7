@@ -1,0 +1,365 @@
+﻿from __future__ import annotations
+
+import os
+import re
+import time
+from pathlib import Path
+from typing import Callable
+
+import streamlit as st
+
+from jx1_vm_tool import (
+    DEFAULT_MSSQL_DATABASE,
+    DEFAULT_MSSQL_HOST,
+    DEFAULT_MSSQL_PASSWORD,
+    DEFAULT_MSSQL_PORT,
+    DEFAULT_MSSQL_USER,
+    DEFAULT_MYSQL_HOST,
+    DEFAULT_MYSQL_PORT,
+    DEFAULT_PAYSYS_ACCOUNT_PORT,
+    DEFAULT_PAYSYS_EXE,
+    DEFAULT_RELAYSERVER_EXE,
+    DEFAULT_RELAYSERVER_PORT,
+    JX1VMClient,
+    VMConfig,
+    tail_local_log,
+)
+
+APP_DIR = Path(__file__).resolve().parent
+
+st.set_page_config(page_title="JX1 VM Control", layout="wide")
+
+st.markdown(
+    """
+<style>
+.block-container { padding-top: 1.2rem; }
+.jx-title { font-size: 1.8rem; font-weight: 800; letter-spacing: 0.02em; }
+.jx-subtle { color: #94a3b8; font-size: 0.92rem; }
+.jx-ok { color: #34d399; font-weight: 700; }
+.jx-bad { color: #fb7185; font-weight: 700; }
+.jx-warn { color: #fbbf24; font-weight: 700; }
+.stButton > button { border-radius: 10px; }
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+
+def init_state() -> None:
+    defaults = {
+        "host": "192.168.1.100",
+        "user": "root",
+        "password": os.environ.get("JX1_VM_PASSWORD", ""),
+        "game_path": "/home/jxser",
+        "paysys_path": DEFAULT_PAYSYS_EXE,
+        "relayserver_path": DEFAULT_RELAYSERVER_EXE,
+        "mysql_host": DEFAULT_MYSQL_HOST,
+        "mssql_host": DEFAULT_MSSQL_HOST,
+        "mysql_port": DEFAULT_MYSQL_PORT,
+        "mssql_port": DEFAULT_MSSQL_PORT,
+        "mssql_database": DEFAULT_MSSQL_DATABASE,
+        "mssql_user": DEFAULT_MSSQL_USER,
+        "mssql_password": DEFAULT_MSSQL_PASSWORD,
+        "paysys_account_port": DEFAULT_PAYSYS_ACCOUNT_PORT,
+        "relayserver_port": DEFAULT_RELAYSERVER_PORT,
+        "minutes": 180,
+        "tail_lines": 120,
+        "output": "",
+        "last_action": "None",
+        "last_ok": None,
+        "history": [],
+        "pending_live_action": "",
+    }
+    for key, value in defaults.items():
+        st.session_state.setdefault(key, value)
+    if st.session_state.get("mssql_password") == "1234560123":
+        st.session_state.mssql_password = DEFAULT_MSSQL_PASSWORD
+
+
+def build_client() -> JX1VMClient:
+    return JX1VMClient(
+        VMConfig(
+            host=st.session_state.host.strip(),
+            user=st.session_state.user.strip(),
+            password=st.session_state.password,
+            game_path=st.session_state.game_path.strip(),
+            paysys_path=st.session_state.paysys_path.strip(),
+            relayserver_path=st.session_state.relayserver_path.strip(),
+            mysql_host=st.session_state.mysql_host.strip(),
+            mssql_host=st.session_state.mssql_host.strip(),
+            mysql_port=int(st.session_state.mysql_port),
+            mssql_port=int(st.session_state.mssql_port),
+            mssql_database=st.session_state.mssql_database.strip(),
+            mssql_user=st.session_state.mssql_user.strip(),
+            mssql_password=st.session_state.mssql_password,
+            paysys_account_port=int(st.session_state.paysys_account_port),
+            relayserver_port=int(st.session_state.relayserver_port),
+        )
+    )
+
+
+def append_history(action: str, ok: bool, output: str) -> None:
+    item = {
+        "time": time.strftime("%H:%M:%S"),
+        "action": action,
+        "ok": ok,
+        "summary": "\n".join((output or "").splitlines()[:8]),
+    }
+    st.session_state.history = ([item] + st.session_state.history)[:20]
+
+
+def run_action(label: str, func: Callable[[JX1VMClient], object]) -> None:
+    if not st.session_state.password:
+        st.error("Password is empty. Enter VM password in the sidebar.")
+        return
+    with st.spinner(f"Running: {label}"):
+        result = func(build_client())
+    text = result.combined_output or "(no output)"
+    st.session_state.output = text
+    st.session_state.last_action = label
+    st.session_state.last_ok = result.ok
+    append_history(label, result.ok, text)
+    if result.ok:
+        st.success(f"{label} completed")
+    else:
+        st.error(f"{label} failed with exit code {result.returncode}")
+
+
+def run_action_live(label: str, func: Callable[[JX1VMClient, Callable[[str], None]], object], output_box) -> None:
+    if not st.session_state.password:
+        st.error("Password is empty. Enter VM password in the sidebar.")
+        return
+    lines: list[str] = []
+
+    def emit(line: str) -> None:
+        lines.append(line)
+        output_box.code("\n".join(lines), language="text")
+
+    with st.spinner(f"Running: {label}"):
+        result = func(build_client(), emit)
+    text = result.combined_output or "(no output)"
+    st.session_state.output = text
+    st.session_state.last_action = label
+    st.session_state.last_ok = result.ok
+    append_history(label, result.ok, text)
+    output_box.code(text, language="text")
+    if result.ok:
+        st.success(f"{label} completed")
+    else:
+        st.error(f"{label} failed with exit code {result.returncode}")
+
+
+def parse_count(output: str, key: str):
+    match = re.search(rf"^{re.escape(key)}=(\d+)", output or "", re.MULTILINE)
+    return int(match.group(1)) if match else None
+
+
+def health_badge(output: str) -> None:
+    sim = parse_count(output, "simcity_tab_errors")
+    trap = parse_count(output, "trap_nil_errors")
+    lua = parse_count(output, "lua_errors")
+    if sim is None and trap is None and lua is None:
+        return
+    cols = st.columns(3)
+    cols[0].metric("SimCity tab errors", sim if sim is not None else "?")
+    cols[1].metric("Trap nil errors", trap if trap is not None else "?")
+    cols[2].metric("Lua errors", lua if lua is not None else "?")
+
+
+init_state()
+
+st.markdown('<div class="jx-title">JX1 VM Control</div>', unsafe_allow_html=True)
+st.markdown(
+    '<div class="jx-subtle">Streamlit UI using AutoServerJX1 formula: AutoStart, AutoOff, Reload.</div>',
+    unsafe_allow_html=True,
+)
+
+with st.sidebar:
+    st.header("Connection")
+    st.text_input("Host", key="host")
+    st.text_input("User", key="user")
+    st.text_input("Password", type="password", key="password")
+    st.text_input("GamePath", key="game_path")
+    st.divider()
+    st.header("Windows host EXE")
+    st.text_input("PaySys exe", key="paysys_path")
+    st.text_input("RelayServer exe", key="relayserver_path")
+    st.caption("AutoStart starts these local Windows processes before CentOS services.")
+    st.divider()
+    st.header("DB preflight")
+    st.text_input("MySQL host", key="mysql_host")
+    st.number_input("MySQL port", min_value=1, max_value=65535, step=1, key="mysql_port")
+    st.text_input("MSSQL account host", key="mssql_host")
+    st.number_input("MSSQL account port", min_value=1, max_value=65535, step=1, key="mssql_port")
+    st.text_input("Tên Database", key="mssql_database")
+    st.text_input("Tài khoản SQL", key="mssql_user")
+    st.text_input("Mật khẩu SQL", type="password", key="mssql_password")
+    st.number_input("PaySys account port", min_value=1, max_value=65535, step=1, key="paysys_account_port")
+    st.number_input("RelayServer port", min_value=1, max_value=65535, step=1, key="relayserver_port")
+    st.caption("PaySys needs MSSQL account/card DB before it can open account port 5002.")
+    st.divider()
+    st.number_input("Check window minutes", min_value=1, max_value=1440, step=10, key="minutes")
+    st.number_input("Tail lines", min_value=20, max_value=2000, step=20, key="tail_lines")
+    st.divider()
+    st.caption("Local logs")
+    st.code(str(APP_DIR / "logs"), language="text")
+
+status_cols = st.columns([1.05, 1.05, 1.05, 1.05, 1.2, 1.2])
+with status_cols[0]:
+    if st.button("Status", use_container_width=True):
+        run_action("Status", lambda c: c.status())
+with status_cols[1]:
+    if st.button("Check Logs", use_container_width=True):
+        run_action("Check Logs", lambda c: c.check_logs(int(st.session_state.minutes)))
+with status_cols[2]:
+    if st.button("Tail Logs", use_container_width=True):
+        run_action("Tail Logs", lambda c: c.tail_logs(int(st.session_state.tail_lines)))
+with status_cols[3]:
+    if st.button("DB Check", use_container_width=True):
+        st.session_state.pending_live_action = "preflight"
+with status_cols[4]:
+    if st.button("AutoStart", use_container_width=True):
+        st.session_state.pending_live_action = "autostart"
+with status_cols[5]:
+    if st.button("Reload", use_container_width=True):
+        st.session_state.pending_live_action = "reload"
+
+more_cols = st.columns([1.1, 1.2, 3.7])
+with more_cols[0]:
+    if st.button("AutoOff", use_container_width=True):
+        st.session_state.pending_live_action = "autooff"
+with more_cols[1]:
+    if st.button("Stop GameServer", use_container_width=True):
+        run_action("Stop jx_linux_y only", lambda c: c.stop_server1())
+with more_cols[2]:
+    ok = st.session_state.last_ok
+    if ok is True:
+        st.markdown(f"<span class='jx-ok'>Last action OK:</span> {st.session_state.last_action}", unsafe_allow_html=True)
+    elif ok is False:
+        st.markdown(f"<span class='jx-bad'>Last action failed:</span> {st.session_state.last_action}", unsafe_allow_html=True)
+    else:
+        st.markdown("<span class='jx-subtle'>No action has run yet.</span>", unsafe_allow_html=True)
+
+st.info(
+    "AutoStart: DB preflight -> PaySys -> RelayServer -> cleanup -> goddess_y -> bishop_y -> s3relay_y -> jx_linux_y. "
+    "AutoOff stops services and local EXE, but does not poweroff CentOS by default."
+)
+
+st.divider()
+
+left, right = st.columns([2.2, 1])
+with left:
+    st.subheader("Output")
+    health_badge(st.session_state.output)
+    output_box = st.empty()
+
+    live_actions = {
+        "preflight": ("DB Check", lambda c, emit: c.preflight(log_callback=emit)),
+        "autostart": ("AutoStart-Server", lambda c, emit: c.start_stack(log_callback=emit)),
+        "autooff": ("AutoOff-Server", lambda c, emit: c.stop_stack(log_callback=emit)),
+        "reload": ("Reload-Server", lambda c, emit: c.reload_stack(log_callback=emit)),
+    }
+    pending = st.session_state.pending_live_action
+    if pending in live_actions:
+        st.session_state.pending_live_action = ""
+        label, func = live_actions[pending]
+        run_action_live(label, func, output_box)
+    else:
+        output_box.code(st.session_state.output or "No output yet.", language="text")
+
+    st.download_button(
+        "Download current output",
+        data=st.session_state.output or "",
+        file_name="jx1_vm_output.txt",
+        mime="text/plain",
+        use_container_width=True,
+    )
+
+with right:
+    st.subheader("History")
+    if not st.session_state.history:
+        st.caption("No history yet.")
+    for item in st.session_state.history[:8]:
+        marker = "OK" if item["ok"] else "FAIL"
+        st.markdown(f"**{item['time']} - {marker} - {item['action']}**")
+        if item["summary"]:
+            st.caption(item["summary"][:350])
+
+st.divider()
+
+with st.expander("Formula detail", expanded=False):
+    st.code(
+        "AutoStart-Server:\n"
+        "  1. Check MySQL 3306 and MSSQL account/card 1433; optional sqlcmd login to account_tong\n"
+        "  2. Start local Sword3PaySys.exe and wait account port 5002\n"
+        "  3. Start local S3RelayServer.exe and wait relay port 7777\n"
+        "  4. Clean CentOS core/runtime logs under /home/jxser\n"
+        "  5. Start /home/jxser/gateway/goddess_y\n"
+        "  6. Start /home/jxser/gateway/bishop_y\n"
+        "  7. Start /home/jxser/gateway/s3relay/s3relay_y\n"
+        "  8. Start /home/jxser/server1/jx_linux_y\n\n"
+        "AutoOff-Server:\n"
+        "  1. Stop s3relay_y, jx_linux_y, bishop_y, goddess_y\n"
+        "  2. Kill local S3RelayServer.exe and Sword3PaySys.exe\n"
+        "  3. Skip CentOS poweroff in Streamlit for safety\n\n"
+        "Reload-Server:\n"
+        "  1. Stop s3relay_y and jx_linux_y\n"
+        "  2. Start s3relay_y\n"
+        "  3. Start jx_linux_y\n",
+        language="text",
+    )
+
+with st.expander("Tạo tài khoản / thay thế GJXTool cũ", expanded=True):
+    st.caption(
+        "GJXTool.exe cũ dùng SQL Server Native Client 10.0 nên có thể lỗi handshake với MSSQL 2019. "
+        "Luồng này tạo account trực tiếp bằng sqlcmd trong container jx1_mssql trên VM."
+    )
+    acc_cols = st.columns(3)
+    with acc_cols[0]:
+        st.text_input("Tên tài khoản", key="account_name", max_chars=12)
+    with acc_cols[1]:
+        st.text_input("Mật khẩu cấp 1", type="password", key="account_pass1")
+    with acc_cols[2]:
+        st.text_input("Mật khẩu cấp 2", type="password", key="account_pass2")
+    if st.button("Tạo tài khoản", use_container_width=True):
+        run_action(
+            "Create Account",
+            lambda c: c.create_account(
+                st.session_state.account_name,
+                st.session_state.account_pass1,
+                st.session_state.account_pass2,
+            ),
+        )
+    st.code(
+        "DB: account_tong | SQL user: sa | SQL password: SAJx123456 | VM: 192.168.1.100 | Container: jx1_mssql",
+        language="text",
+    )
+with st.expander("Custom SSH command", expanded=False):
+    command = st.text_area(
+        "Remote command",
+        value="date; pgrep -af 'jx_linux_y|bishop_y|goddess_y|s3relay_y'",
+        height=110,
+    )
+    if st.button("Run SSH command", use_container_width=True):
+        run_action("Custom SSH", lambda c: c.ssh(command, action="custom_ssh", timeout=240))
+
+with st.expander("File transfer", expanded=False):
+    col_a, col_b = st.columns(2)
+    with col_a:
+        local_path = st.text_input("Local path", value=r"F:\Jx1_2026_LOC\server1")
+    with col_b:
+        remote_path = st.text_input("Remote path", value="/home/jxser/server1")
+    col_u, col_d = st.columns(2)
+    with col_u:
+        if st.button("Upload local -> VM", use_container_width=True):
+            run_action("Upload", lambda c: c.upload(local_path, remote_path))
+    with col_d:
+        if st.button("Download VM -> local", use_container_width=True):
+            run_action("Download", lambda c: c.download(remote_path, local_path))
+    st.warning("Use upload/download carefully. Recursive transfers can overwrite files.")
+
+with st.expander("Local action/error log", expanded=False):
+    log_tail = tail_local_log(120)
+    st.code(log_tail or "No local log yet.", language="json")
+
+
